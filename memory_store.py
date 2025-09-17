@@ -1,5 +1,7 @@
 # storage_builtin.py
 from __future__ import annotations
+
+import json
 import uuid, threading
 import pandas as pd
 from typing import Dict, Tuple, Optional, List
@@ -37,13 +39,14 @@ class MemoryStorage:
             filt = self._apply_filters(self._df, filters)
             start = page * size
             items = filt.iloc[start:start+size] if start < len(filt) else filt.iloc[0:0]
-            return items.fillna(value=None).to_dict("records"), int(len(filt))
+            records = json.loads(items.to_json(orient="records", date_format="iso"))
+            return records, int(len(filt))
 
     def get(self, id:str) -> Optional[dict]:
         with self._lock:
             sub = self._df[self._df[self._id] == str(id)]
             if sub.empty: return None
-            return sub.iloc[0].fillna(value=None).to_dict()
+            return json.loads(sub.iloc[0].to_json(orient="records", date_format="iso"))
 
     def create(self, body:dict) -> str:
         with self._lock:

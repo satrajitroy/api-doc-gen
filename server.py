@@ -6,12 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from storage import Storage
 from plugin_loader import load_storage_from_env
 from gen_api_doc import openapi_from_dataframe
+import settings as cfg
 
-PORT = int(os.getenv("PORT", "8090"))
-RESOURCE = (os.getenv("RESOURCE") or "items").strip().lower()
-ID_COL = os.getenv("ID_COL", "id")
-DATA_PATH = os.getenv("DATA_PATH", "data.csv")  # CSV or .xlsx
-PERSIST = os.getenv("PERSIST", "0") == "1"      # write back to file on change
 store: Storage = load_storage_from_env()
 app = FastAPI(title=f"{store.resource().capitalize()} API (plug)", version="1")
 
@@ -23,7 +19,7 @@ app.add_middleware(
 )
 
 # Serve spec generated from the current dataframe (includes new columns after edits)
-@app.get("/openapi.json")
+@app.get("/api.json")
 def openapi_json():
     spec = openapi_from_dataframe(
         df=store.dataframe(), resource=store.resource(), id_col=store.id_col(),
@@ -70,4 +66,4 @@ def delete_item(id:str):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("server:app", host="0.0.0.0", port=PORT, reload=True)
+    uvicorn.run("server:app", host=cfg.HOST, port=cfg.PORT, reload=True)

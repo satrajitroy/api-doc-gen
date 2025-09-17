@@ -10,18 +10,16 @@ import pandas as pd
 
 from csv_store import CsvStorage
 from memory_store import MemoryStorage
-from storage import Storage
+import settings as cfg
 
 
 def load_storage_from_env() -> MemoryStorage | CsvStorage | Any:
-    impl = os.getenv("STORAGE_IMPL", "mem").lower()
-    args = json.loads(os.getenv("STORAGE_ARGS", "{}"))
+    impl = cfg.PERSIST.lower()
 
     if impl == "mem":
-        resource = args.get("resource", os.getenv("RESOURCE", "items"))
-        id_col = args.get("id_col", os.getenv("ID_COL", "id"))
-        # optional seed: CSV path
-        seed_path = args.get("seed_csv") or os.getenv("DATA_PATH")
+        resource = cfg.RESOURCE
+        id_col = cfg.ID
+        seed_path = cfg.DATA
         df = None
         if seed_path:
             try:
@@ -31,9 +29,9 @@ def load_storage_from_env() -> MemoryStorage | CsvStorage | Any:
         return MemoryStorage(resource=resource, id_col=id_col, df=df)
 
     if impl == "csv":
-        path = args.get("path") or os.getenv("DATA_PATH", "data.csv")
-        resource = args.get("resource", os.getenv("RESOURCE", "items"))
-        id_col = args.get("id_col", os.getenv("ID_COL", "id"))
+        path = cfg.DATA
+        resource = cfg.RESOURCE
+        id_col = cfg.ID
         return CsvStorage(path=path, resource=resource, id_col=id_col)
 
     # dynamic: "mypkg.module:factory"

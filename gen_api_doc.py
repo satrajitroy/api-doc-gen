@@ -5,8 +5,13 @@ import pandas as pd
 
 # ---------- core mapping ----------
 
-def _json_schema_for_series(s: pd.Series, enum_threshold: int = 16) -> Dict[str, Any]:
+def _json_schema_for_series(
+    s: pd.Series,
+    enum_threshold: int = 16,
+    object_enum_from_values: bool = False,   # NEW: opt-in
+) -> Dict[str, Any]:
     """Map a pandas Series dtype/values to a JSON Schema snippet."""
+
     # Categories -> enum immediately
     if pd.api.types.is_categorical_dtype(s.dtype):
         cats = [str(v) for v in s.cat.categories.tolist()]
@@ -28,26 +33,39 @@ def _json_schema_for_series(s: pd.Series, enum_threshold: int = 16) -> Dict[str,
     if pd.api.types.is_datetime64_any_dtype(s.dtype):
         return {"type": "string", "format": "date-time"}
 
-    # Date (periods or object-looking dates are hard; we keep string and let UI handle)
-    if pd.api.types.is_period_dtype(s.dtype):  # rare
+    # Date-like periods
+    if pd.api.types.is_period_dtype(s.dtype):
         return {"type": "string", "format": "date"}
 
-    # Objects/strings -> maybe enum if low cardinality
+    # Objects/strings
     if pd.api.types.is_object_dtype(s.dtype) or pd.api.types.is_string_dtype(s.dtype):
-        uniques = s.dropna().unique()
-        if 0 < len(uniques) <= enum_threshold:
-            return {"type": "string", "enum": [str(v) for v in uniques.tolist()]}
+        if object_enum_from_values:
+            uniques = s.dropna().unique()
+            if 0 < len(uniques) <= enum_threshold:
+                return {"type": "string", "enum": [str(v) for v in uniques.tolist()]}
+        # default: plain string (no enum)
         return {"type": "string"}
 
     # Fallback
     return {"type": "string"}
 
-def _build_schemas(df: pd.DataFrame, resource: str, id_col: str,
-                   required_policy: str = "none", enum_threshold: int = 16) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
-    """
-    Return (ViewSchema, CreateSchema, PatchSchema) components.
-    required_policy: "none" | "non_null"  (non_null -> require columns with no NaNs)
-    """
+
+def _nullable(js: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy with OpenAPI-style nullable (avoids anyOf UI unions)."""
+    out = dict(js)
+    out["nullable"] = True
+    return out
+
+
+def _build_schemas(
+    df: pd.DataFrame,
+    resource: str,
+    id_col: str,
+    required_policy: str = "none",
+    enum_threshold: int = 16,
+    object_enum_from_values: bool = False,         # NEW: pass-through
+) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+
     assert id_col in df.columns, f"id_col '{id_col}' not in dataframe columns"
 
     view_props: Dict[str, Any] = {}
@@ -57,7 +75,11 @@ def _build_schemas(df: pd.DataFrame, resource: str, id_col: str,
     required_create: List[str] = []
 
     for col in df.columns:
-        js = _json_schema_for_series(df[col], enum_threshold=enum_threshold)
+        js = _json_schema_for_series(
+            df[col],
+            enum_threshold=enum_threshold,
+            object_enum_from_values=object_enum_from_values,
+        )
         view_props[col] = js
 
         if col == id_col:
@@ -67,8 +89,8 @@ def _build_schemas(df: pd.DataFrame, resource: str, id_col: str,
         if required_policy == "non_null" and not df[col].isna().any():
             required_create.append(col)
 
-        # Patch: optional; allow null to clear
-        patch_props[col] = {"anyOf": [js, {"type": "null"}]}
+        # Patch: same type but nullable (NO anyOf)
+        patch_props[col] = _nullable(js)
 
     ViewName = f"{resource.capitalize()}View"
     CreateName = f"{resource.capitalize()}Create"
@@ -81,16 +103,9 @@ def _build_schemas(df: pd.DataFrame, resource: str, id_col: str,
     return view_schema, create_schema, patch_schema
 
 # ---------- public API ----------
-
 def openapi_from_dataframe(
-    df: pd.DataFrame,
-    resource: str,
-    id_col: str = "id",
-    base_prefix: str = "/api",
-    page_default: int = 0,
-    size_default: int = 20,
-    required_policy: str = "none",
-    enum_threshold: int = 16,
+    df: pd.DataFrame, resource: str, id_col: str = "id", base_prefix: str = "/api", page_default: int = 0, size_default: int = 20, required_policy: str = "none", enum_threshold: int = 16,
+    object_enum_from_values: bool = False,
 ) -> Dict[str, Any]:
     """
     Build an OpenAPI 3.1 spec for CRUD over a single resource backed by a dataframe.
@@ -101,8 +116,12 @@ def openapi_from_dataframe(
     base = f"{base_prefix.rstrip('/')}/{resource}"
 
     view_schema, create_schema, patch_schema = _build_schemas(
-        df, resource, id_col, required_policy=required_policy, enum_threshold=enum_threshold
+        df, resource, id_col,
+        required_policy=required_policy,
+        enum_threshold=enum_threshold,
+        object_enum_from_values=object_enum_from_values,   # NEW
     )
+
     ViewName = view_schema["title"]
     CreateName = create_schema["title"]
     PatchName = patch_schema["title"]
@@ -189,12 +208,8 @@ def openapi_from_dataframe(
     return spec
 
 def openapi_from_many(
-    tables: Iterable[Tuple[str, pd.DataFrame, str]],
-    base_prefix: str = "/api",
-    page_default: int = 0,
-    size_default: int = 20,
-    required_policy: str = "none",
-    enum_threshold: int = 16,
+    tables: Iterable[Tuple[str, pd.DataFrame, str]], base_prefix: str = "/api", page_default: int = 0, size_default: int = 20, required_policy: str = "none", enum_threshold: int = 16,
+    object_enum_from_values: bool = False,  # NEW
 ) -> Dict[str, Any]:
     """
     Merge multiple (resource, df, id_col) into a single OpenAPI spec.
@@ -215,11 +230,13 @@ def openapi_from_many(
             size_default=size_default,
             required_policy=required_policy,
             enum_threshold=enum_threshold,
+            object_enum_from_values=object_enum_from_values,  # NEW
         )
-        # merge paths
-        merged["paths"].update(sub["paths"])
-        # merge schemas
-        merged["components"]["schemas"].update(sub["components"]["schemas"])
+
+    # merge paths
+    merged["paths"].update(sub["paths"])
+    # merge schemas
+    merged["components"]["schemas"].update(sub["components"]["schemas"])
 
     return merged
 
